@@ -19,7 +19,8 @@ namespace PromptTerminal.App;
 
 public partial class MainWindow : Window
 {
-    private const string RendererUrl = "https://promptterminal.local/index.html";
+    private static readonly string RendererUrl = "https://promptterminal.local/index.html?v=" +
+        File.GetLastWriteTimeUtc(Environment.ProcessPath!).Ticks;
     private readonly WorkspaceStore _store = new(App.Storage.WorkspacePath);
     private readonly SemaphoreSlim _commands = new(1, 1);
     private readonly Dictionary<Guid, PaneRuntime> _runtimes = [];
