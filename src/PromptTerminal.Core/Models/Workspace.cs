@@ -15,6 +15,7 @@ public sealed class AppSettings
     public bool ScreenReaderMode { get; set; }
     public bool PreventSleep { get; set; }
     public bool AutoStartAndArmOnStartup { get; set; } = true;
+    public string DefaultStartupScript { get; set; } = "";
     public Dictionary<string, string> Shortcuts { get; set; } = new()
     {
         ["newTab"] = "Ctrl+Shift+T",

@@ -524,6 +524,20 @@ test("automatic startup defaults on and settings changes do not start or arm cur
   }, fixture);
 });
 
+test("settings persist a default startup command and expose it to new pane creation", async () => {
+  await withPage(async page => {
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await page.getByLabel("Default startup command for new panes", { exact: true }).fill("copilot --resume");
+    await page.getByRole("button", { name: "Apply settings", exact: true }).click();
+    assert.equal(await page.evaluate(() => window.__host.snapshot.document.settings.defaultStartupScript),
+      "copilot --resume");
+
+    await page.getByRole("button", { name: "+ Pane", exact: true }).click();
+    assert.equal(await page.getByLabel("Startup command or multiline PowerShell script", { exact: true })
+      .getAttribute("placeholder"), "copilot --resume");
+  });
+});
+
 test("new panes default to the existing floating format and allow a deliberate tiled override", async () => {
   const fixture = documentFixture(1, 2);
   const tab = fixture.workspace.tabs[0];

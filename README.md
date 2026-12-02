@@ -59,6 +59,9 @@ The new-pane dialog also offers **Add and start pane**: its native review create
 and starts only that pane after approval. Canceling the review or failing launch
 validation leaves the dialog open without adding a pane. **Add unstarted pane**
 remains the default action, including when submitting with Enter.
+Set **Settings > Default startup command for new panes** to preconfigure new-pane
+creation. The command is used only when a newly created pane has a blank startup
+command; an explicit pane or selected-profile command is preserved.
 
 PowerShell 7 is selected for a new configuration when available; otherwise the
 default profile explicitly names Windows PowerShell. New defaults use portable

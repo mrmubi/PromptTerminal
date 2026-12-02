@@ -41,6 +41,8 @@ public static partial class WorkspaceValidator
         Require(!string.IsNullOrWhiteSpace(settings.FontFamily) && settings.FontFamily.Length <= 200,
             "A font family is required.");
         Require(settings.Scrollback is >= 100 and <= 50_000, "Scrollback must be between 100 and 50,000 lines.");
+        Require(settings.DefaultStartupScript is not null && settings.DefaultStartupScript.Length <= 100_000,
+            "The default startup command is too large.");
         Require(settings.Shortcuts is not null, "Shortcuts are required.");
         var allowed = new AppSettings().Shortcuts.Keys.ToHashSet(StringComparer.Ordinal);
         var combinations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

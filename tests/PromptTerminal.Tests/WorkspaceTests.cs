@@ -80,6 +80,7 @@ public sealed class WorkspaceTests : IDisposable
         document.Settings.ScreenReaderMode = true;
         document.Settings.PreventSleep = true;
         document.Settings.AutoStartAndArmOnStartup = false;
+        document.Settings.DefaultStartupScript = "copilot --resume";
         document.MainWindow = new() { Width = 1200, Height = 760, Maximized = true };
         document.Workspace.Tabs[0].Panes[0].Plan.Recurrence = new()
         {
@@ -93,6 +94,7 @@ public sealed class WorkspaceTests : IDisposable
         Assert.True(restored.Settings.ScreenReaderMode);
         Assert.True(restored.Settings.PreventSleep);
         Assert.False(restored.Settings.AutoStartAndArmOnStartup);
+        Assert.Equal("copilot --resume", restored.Settings.DefaultStartupScript);
         Assert.Equal(1200, restored.MainWindow.Width);
         Assert.Equal(760, restored.MainWindow.Height);
         Assert.True(restored.MainWindow.Maximized);
@@ -167,12 +169,14 @@ public sealed class WorkspaceTests : IDisposable
         json.AsObject().Remove("mainWindow");
         json["settings"]!.AsObject().Remove("preventSleep");
         json["settings"]!.AsObject().Remove("autoStartAndArmOnStartup");
+        json["settings"]!.AsObject().Remove("defaultStartupScript");
         foreach (var pane in json["workspace"]!["tabs"]![0]!["panes"]!.AsArray())
             pane!["plan"]!.AsObject().Remove("recurrence");
         var restored = json.Deserialize<ApplicationDocument>(WorkspaceJson.Options)!;
         WorkspaceValidator.Validate(restored);
         Assert.False(restored.Settings.PreventSleep);
         Assert.True(restored.Settings.AutoStartAndArmOnStartup);
+        Assert.Empty(restored.Settings.DefaultStartupScript);
         Assert.Equal(1450, restored.MainWindow.Width);
         Assert.Null(restored.Workspace.Tabs[0].Panes[0].Plan.Recurrence);
     }

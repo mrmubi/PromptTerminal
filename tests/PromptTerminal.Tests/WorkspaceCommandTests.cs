@@ -88,6 +88,13 @@ public sealed class WorkspaceCommandTests
         Assert.Throws<InvalidDataException>(() => WorkspaceValidator.Validate(settings));
     }
 
+    [Fact]
+    public void DefaultStartupCommandIsSizeLimited()
+    {
+        var settings = new AppSettings { DefaultStartupScript = new string('x', 100_001) };
+        Assert.Throws<InvalidDataException>(() => WorkspaceValidator.Validate(settings));
+    }
+
     [Theory]
     [InlineData("""{"version":2,"id":"x","type":"ready","paneId":null,"generation":null,"data":{}}""")]
     [InlineData("""{"version":1,"id":"x","type":"ready","paneId":null,"generation":null,"data":{},"unexpected":true}""")]
@@ -149,6 +156,35 @@ public sealed class WorkspaceCommandTests
         Assert.Equal(420, added.Height);
         Assert.Equal(2, updated.Floating.Count);
         Assert.Null(updated.Root);
+    }
+
+    [Fact]
+    public void NewPanesUseDefaultStartupCommandOnlyWhenTheirCommandIsBlank()
+    {
+        var document = WorkspaceDefaults.Create();
+        document.Settings.DefaultStartupScript = "copilot --resume";
+        var tab = document.Workspace.Tabs[0];
+        var blank = WorkspaceJson.Clone(tab.Panes[0]);
+        blank.Profile.StartupScript = "  ";
+        document = WorkspaceCommands.Apply(document,
+            Request("addPane", new PaneCreation(tab.Id, tab.Panes[0].Id, null, null, blank)));
+        Assert.Equal("copilot --resume", document.Workspace.Tabs[0].Panes[1].Profile.StartupScript);
+
+        var explicitPane = WorkspaceJson.Clone(tab.Panes[0]);
+        explicitPane.Profile.StartupScript = "npm run dev";
+        document = WorkspaceCommands.Apply(document,
+            Request("addPane", new PaneCreation(tab.Id, tab.Panes[0].Id, null, null, explicitPane)));
+        Assert.Equal("npm run dev", document.Workspace.Tabs[0].Panes[2].Profile.StartupScript);
+
+        var edited = document.Workspace.Tabs[0].Panes[2];
+        var editedProfile = WorkspaceJson.Clone(edited.Profile);
+        editedProfile.StartupScript = "";
+        document = WorkspaceCommands.Apply(document, Request("editPane",
+            new PaneEdit(edited.Id, edited.Name, editedProfile, edited.ReadOnly, edited.Plan)));
+        Assert.Empty(document.Workspace.Tabs[0].Panes[2].Profile.StartupScript);
+
+        document = WorkspaceCommands.Apply(document, Request("newTab", new NewTabOptions("Defaults")));
+        Assert.Equal("copilot --resume", document.Workspace.Tabs[^1].Panes[0].Profile.StartupScript);
     }
 
     [Fact]

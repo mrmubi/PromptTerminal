@@ -858,7 +858,9 @@
         inputs.name = field(grid, "name", "Profile name", "text", profile.name, { required: true, maxLength: 100 });
         inputs.executable = field(grid, "executable", "PowerShell executable", "text", profile.executable, { full: true, required: true });
         inputs.workingDirectory = field(grid, "workingDirectory", "Initial working directory", "text", profile.workingDirectory, { full: true, required: true });
-        inputs.startupScript = field(grid, "startupScript", "Startup command or multiline PowerShell script", "textarea", profile.startupScript, { full: true, rows: 5 });
+        inputs.startupScript = field(grid, "startupScript", "Startup command or multiline PowerShell script", "textarea", profile.startupScript, {
+          full: true, rows: 5, placeholder: !definition ? state.document.settings.defaultStartupScript || "" : ""
+        });
         inputs.resumeScript = field(grid, "resumeScript", "Optional agent-specific resume command (explicit action only)", "textarea", profile.resumeScript, { full: true, rows: 2 });
         inputs.environment = field(grid, "environment", "Non-secret environment overrides (JSON string values)", "textarea", JSON.stringify(profile.environment, null, 2), { full: true, rows: 3 });
         inputs.accentColor = field(grid, "accentColor", "Pane accent color", "color", profile.accentColor);
@@ -990,7 +992,7 @@
 
   function openSettings() {
     const settings = clone(state.document.settings);
-    showDialog("Appearance and keyboard", "Appearance changes apply immediately without restarting shells. Startup automation applies on the next full app launch. Application shortcuts take precedence over terminal keys; IME/AltGr input is left alone.",
+    showDialog("Settings", "Appearance changes apply immediately without restarting shells. The default startup command is used only when a newly created pane has no command. Startup automation applies on the next full app launch. Application shortcuts take precedence over terminal keys; IME/AltGr input is left alone.",
       "Apply settings", body => {
         const grid = element("div", "form-grid");
         body.append(grid);
@@ -1001,6 +1003,8 @@
         checkbox(grid, "screenReaderMode", "Enable screen-reader terminal output", settings.screenReaderMode);
         checkbox(grid, "preventSleep", "Prevent automatic sleep / hibernation while app is open", settings.preventSleep);
         checkbox(grid, "autoStartAndArmOnStartup", "Automatically start all panes and arm schedules on app startup", settings.autoStartAndArmOnStartup ?? true);
+        field(grid, "defaultStartupScript", "Default startup command for new panes", "textarea",
+          settings.defaultStartupScript || "", { full: true, rows: 5, maxLength: 100000 });
         field(grid, "shortcuts", "Keyboard shortcuts (JSON action: gesture)", "textarea", JSON.stringify(settings.shortcuts, null, 2), { full: true, rows: 13 });
         body.append(element("p", "form-note", "Ctrl+Shift+C: copy selection. Ctrl+V / Ctrl+Shift+V / Shift+Insert: confirmed native paste. Ctrl+C: terminal interrupt. Shortcuts can be removed from the JSON to let the shell receive those keys."));
         body.append(element("p", "form-note", "Enable terminal screen-reader output only when needed: xterm changes browser text-insertion/emoji handling in that mode. Verify your screen-reader and IME combination."));
@@ -1016,6 +1020,7 @@
         theme: data.get("theme"), fontFamily: data.get("fontFamily").trim(), fontSize: Number(data.get("fontSize")),
         scrollback: Number(data.get("scrollback")), screenReaderMode: data.has("screenReaderMode"),
         preventSleep: data.has("preventSleep"), autoStartAndArmOnStartup: data.has("autoStartAndArmOnStartup"),
+        defaultStartupScript: data.get("defaultStartupScript"),
         shortcuts: JSON.parse(data.get("shortcuts"))
       }));
   }

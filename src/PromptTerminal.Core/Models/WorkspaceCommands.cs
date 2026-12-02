@@ -100,6 +100,7 @@ public static class WorkspaceCommands
             {
                 var options = request.Read<PaneCreation>();
                 var pane = options.Pane;
+                ApplyDefaultStartupScript(document.Settings, pane.Profile);
                 pane.Id = Guid.NewGuid();
                 pane.Profile.Id = Guid.NewGuid();
                 var tab = FindTab(workspace, options.TabId);
@@ -276,10 +277,21 @@ public static class WorkspaceCommands
         throw new InvalidDataException("The pane no longer exists.");
     }
 
-    private static PaneDefinition DefaultPane(ApplicationDocument document) => new()
+    private static PaneDefinition DefaultPane(ApplicationDocument document)
     {
-        Profile = document.Profiles.Count > 0
+        var pane = new PaneDefinition
+        {
+            Profile = document.Profiles.Count > 0
             ? WorkspaceJson.Clone(document.Profiles[0])
             : WorkspaceDefaults.Create().Profiles[0]
-    };
+        };
+        ApplyDefaultStartupScript(document.Settings, pane.Profile);
+        return pane;
+    }
+
+    private static void ApplyDefaultStartupScript(AppSettings settings, LaunchProfile profile)
+    {
+        if (string.IsNullOrWhiteSpace(profile.StartupScript))
+            profile.StartupScript = settings.DefaultStartupScript;
+    }
 }
