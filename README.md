@@ -33,6 +33,12 @@ the multi-resolution Windows icon using the installed Microsoft Edge browser.
 Executable names and the existing configuration directory remain `PromptTerminal`
 for compatibility.
 
+On first launch, Prompt Terminal adds an active six-pane **Manager View** for
+Agency Copilot: Urgent Work, Pending Responses, Meetings & Decisions, Projects &
+Deliverables, Incidents & Operational Risk, and Executive Daily Brief. The panes
+remain unstarted until explicitly reviewed. Existing saved workspaces are not
+replaced, and the same layout is available as a reusable template.
+
 Create a tab or pane, edit its shell, working directory and startup command, then
 choose **Review and start** or **Start workspace**. The native preview shows the
 resolved executable, scripts, environment overrides and launch conditions.
@@ -40,7 +46,8 @@ resolved executable, scripts, environment overrides and launch conditions.
 configurations that do not yet contain the setting. On a normal app launch,
 every saved tab's panes start without a review dialog. The first eligible pane
 starts immediately, with a 10-second delay between subsequent automatic pane
-starts across all tabs. Manual starts and future recurring runs are not delayed.
+starts across all tabs by default; the delay is configurable in Settings. Manual
+starts and future recurring runs are not delayed.
 Recurring panes run once during this staggered startup and arm their future occurrences; earliest times and explicit
 dependencies still apply. Disable **Settings > Automatically start all panes
 and arm schedules on app startup** for manual-only startup.
@@ -55,13 +62,24 @@ unstarted in their current app session; the next normal launch follows the
 saved setting. Invalid panes show individual errors without blocking valid panes.
 To disable startup without opening the app, set `autoStartAndArmOnStartup` to
 `false` in the saved settings while the app is closed.
-The new-pane dialog also offers **Add and start pane**: its native review creates
-and starts only that pane after approval. Canceling the review or failing launch
+The new-pane dialog also offers **Add and start pane**: with manual-start
+confirmation enabled (the default), its native review creates and starts only
+that pane after approval. Canceling the review or failing launch
 validation leaves the dialog open without adding a pane. **Add unstarted pane**
 remains the default action, including when submitting with Enter.
 Set **Settings > Default startup command for new panes** to preconfigure new-pane
 creation. The command is used only when a newly created pane has a blank startup
 command; an explicit pane or selected-profile command is preserved.
+
+Settings provide defaults for the selected launch profile, shell executable,
+working directory, startup command, floating/tiled layout, shell-open behavior,
+integration, accent color, environment, and recurrence. Each tab can override
+those launch defaults without changing other workspaces. Operational settings
+control startup confirmation, automatic-start delay, battery startup, maximum
+concurrent panes, multiline-paste confirmation, close confirmation, and idle
+warnings. Terminal settings control cursor style/blinking, zoom, WebGL rendering,
+and the existing theme/font/scrollback options. Workspace backups can be
+throttled by interval and retain 1-30 rolling copies.
 
 PowerShell 7 is selected for a new configuration when available; otherwise the
 default profile explicitly names Windows PowerShell. New defaults use portable

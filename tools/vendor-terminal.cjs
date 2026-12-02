@@ -5,7 +5,7 @@ const root = path.resolve(__dirname, "..");
 const destination = path.join(root, "src", "PromptTerminal.App", "Web", "vendor");
 fs.mkdirSync(destination, { recursive: true });
 
-for (const name of ["xterm", "addon-fit", "addon-search", "addon-serialize", "addon-web-links"]) {
+for (const name of ["xterm", "addon-fit", "addon-search", "addon-serialize", "addon-web-links", "addon-webgl"]) {
   const source = path.join(root, "node_modules", "@xterm", name);
   fs.copyFileSync(path.join(source, "lib", `${name}.js`), path.join(destination, `${name}.js`));
   const license = name === "addon-serialize"

@@ -188,6 +188,19 @@ public sealed class WorkspaceCommandTests
     }
 
     [Fact]
+    public void EmptyDefaultStartupCommandDoesNotCopyAProfileCommandIntoABlankPane()
+    {
+        var document = WorkspaceDefaults.Create();
+        document.Profiles[0].StartupScript = "profile-only-command";
+        var tab = document.Workspace.Tabs[0];
+        var pane = WorkspaceJson.Clone(tab.Panes[0]);
+        pane.Profile.StartupScript = "";
+        var updated = WorkspaceCommands.Apply(document,
+            Request("addPane", new PaneCreation(tab.Id, tab.ActivePaneId, null, null, pane)));
+        Assert.Empty(updated.Workspace.Tabs[0].Panes[1].Profile.StartupScript);
+    }
+
+    [Fact]
     public void AutomaticTiledPaneInheritsSplitDirectionButExplicitSplitStaysTiled()
     {
         var document = WorkspaceDefaults.Create();

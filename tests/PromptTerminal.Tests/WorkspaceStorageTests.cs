@@ -253,6 +253,34 @@ public sealed class WorkspaceStoreConflictTests : IDisposable
         Assert.Equal(document.Workspace.Tabs[0].Id, (await WorkspaceStore.ReadAsync<ApplicationDocument>(PathName)).Workspace.Tabs[0].Id);
     }
 
+    [Fact]
+    public async Task WorkspaceBackupsRespectIntervalAndRetention()
+    {
+        var store = new WorkspaceStore(PathName);
+        var document = WorkspaceDefaults.Create();
+        document.Settings.BackupRetentionCount = 3;
+        document.Settings.BackupIntervalSeconds = 3600;
+        await store.SaveAsync(document);
+        document.Workspace.Tabs[0].Name = "Second";
+        await store.SaveAsync(document);
+        var originalBackup = await File.ReadAllTextAsync(store.BackupPath);
+        document.Workspace.Tabs[0].Name = "Third";
+        await store.SaveAsync(document);
+        Assert.Equal(originalBackup, await File.ReadAllTextAsync(store.BackupPath));
+
+        document.Settings.BackupIntervalSeconds = 0;
+        document.Workspace.Tabs[0].Name = "Fourth";
+        await store.SaveAsync(document);
+        document.Workspace.Tabs[0].Name = "Fifth";
+        await store.SaveAsync(document);
+        document.Workspace.Tabs[0].Name = "Sixth";
+        await store.SaveAsync(document);
+        Assert.True(File.Exists(store.BackupPath));
+        Assert.True(File.Exists(store.BackupPath + ".2"));
+        Assert.True(File.Exists(store.BackupPath + ".3"));
+        Assert.False(File.Exists(store.BackupPath + ".4"));
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_directory)) Directory.Delete(_directory, true);

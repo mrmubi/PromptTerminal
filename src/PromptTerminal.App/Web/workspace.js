@@ -1,4 +1,4 @@
-/* global Terminal, FitAddon, SearchAddon, SerializeAddon, WebLinksAddon */
+/* global Terminal, FitAddon, SearchAddon, SerializeAddon, WebLinksAddon, WebglAddon */
 "use strict";
 
 (() => {
@@ -91,6 +91,24 @@
   const runtimeFor = id => runtimes.get(id) || { generation: 0, state: "notStarted" };
   const clone = value => structuredClone(value);
   const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+  function effectivePaneDefaults(tab = activeTab()) {
+    const settings = state.document.settings;
+    const local = tab?.defaults || {};
+    const profileId = local.launchProfileId || settings.defaultLaunchProfileId;
+    const profile = state.document.profiles.find(item => item.id === profileId) || state.document.profiles[0] || {};
+    return {
+      profileId: profileId || profile.id || null,
+      shellExecutable: local.shellExecutable || settings.defaultShellExecutable || profile.executable || "pwsh.exe",
+      workingDirectory: local.workingDirectory || settings.defaultWorkingDirectory || profile.workingDirectory || "",
+      startupScript: local.startupScript ?? settings.defaultStartupScript ?? profile.startupScript ?? "",
+      floating: local.floating ?? settings.defaultFloating ?? true,
+      keepShellOpen: local.keepShellOpen ?? settings.defaultKeepShellOpen ?? profile.keepShellOpen ?? true,
+      enableIntegration: local.enableIntegration ?? settings.defaultEnableIntegration ?? profile.enableIntegration ?? true,
+      paneAccentColor: local.paneAccentColor || settings.defaultPaneAccentColor || profile.accentColor || "#7c8aff",
+      environment: local.environment || settings.defaultEnvironment || profile.environment || {},
+      recurrence: local.recurrenceEnabled === false ? null : local.recurrence || settings.defaultRecurrence || null
+    };
+  }
 
   function focusActive() {
     const pane = activePane();
@@ -160,6 +178,9 @@
     }
     if (message.text.length) {
       pane.outputActiveUntil = performance.now() + outputActivityMilliseconds;
+      pane.lastOutputAt = performance.now();
+      pane.idleWarned = false;
+      pane.article.classList.remove("is-idle-warning");
       updatePaneActivity(pane);
     }
     pane.pendingSequence = message.sequence;
@@ -175,10 +196,13 @@
   function updatePaneActivity(pane) {
     clearTimeout(pane.activityTimer);
     pane.activityTimer = null;
+    clearTimeout(pane.idleTimer);
+    pane.idleTimer = null;
     const runtime = runtimeFor(pane.id);
     if (runtime.state !== "running") {
       if (runtime.state !== "starting") pane.outputActiveUntil = 0;
       pane.article.classList.remove("is-working");
+      pane.article.classList.remove("is-idle-warning");
       return;
     }
     if (runtime.signal === "working" || runtime.signal === "waiting") {
@@ -190,6 +214,19 @@
     if (remaining > 0) pane.activityTimer = setTimeout(() => {
       if (panes.get(pane.id) === pane) updatePaneActivity(pane);
     }, Math.ceil(remaining));
+    const idleMinutes = state.document.settings.idlePaneWarningMinutes ?? 0;
+    if (idleMinutes > 0 && runtime.signal !== "completed") {
+      const idleRemaining = (pane.lastOutputAt || pane.runningSince) + idleMinutes * 60000 - performance.now();
+      if (idleRemaining <= 0) {
+        pane.article.classList.add("is-idle-warning");
+        if (!pane.idleWarned) {
+          pane.idleWarned = true;
+          notice(`${pane.title.textContent} has produced no output for ${idleMinutes} minute(s).`);
+        }
+      } else pane.idleTimer = setTimeout(() => {
+        if (panes.get(pane.id) === pane) updatePaneActivity(pane);
+      }, Math.min(idleRemaining, 2_147_483_000));
+    }
   }
 
   function renderState(message) {
@@ -214,6 +251,8 @@
       if (allPaneIds.has(id)) continue;
       clearTimeout(pane.resizeTimer);
       clearTimeout(pane.activityTimer);
+      clearTimeout(pane.idleTimer);
+      pane.webgl?.dispose();
       pane.terminal.dispose();
       pane.article.remove();
       panes.delete(id);
@@ -230,6 +269,8 @@
         if (pane && pane.generation !== runtimeFor(definition.id).generation) {
           clearTimeout(pane.resizeTimer);
           clearTimeout(pane.activityTimer);
+          clearTimeout(pane.idleTimer);
+          pane.webgl?.dispose();
           pane.terminal.dispose();
           pane.article.remove();
           panes.delete(definition.id);
@@ -377,7 +418,8 @@
     const pane = {
       id: definition.id, article, header, title, start, maximize, float, close, cover, status, path, signal, schedule, metrics,
       terminal, fit, search, serialize, generation: 0, lastSequence: 0, pendingSequence: 0,
-      lastSize: "", resizeTimer: null, outputActiveUntil: 0, activityTimer: null
+      lastSize: "", resizeTimer: null, outputActiveUntil: 0, activityTimer: null, webgl: null,
+      runtimeState: "notStarted", runningSince: 0, lastOutputAt: 0, idleWarned: false, idleTimer: null
     };
     panes.set(pane.id, pane);
     applyTerminalSettings(pane);
@@ -388,6 +430,13 @@
     terminal.textarea.setAttribute("aria-label", `${definition.name} terminal`);
     terminal.textarea.addEventListener("focus", () => activatePane(pane.id));
     article.addEventListener("pointerdown", () => activatePane(pane.id));
+    terminalView.addEventListener("contextmenu", event => {
+      const selection = terminal.getSelection();
+      if (!selection) return;
+      event.preventDefault();
+      event.stopPropagation();
+      safely(() => command("copy", { text: selection }));
+    });
     header.addEventListener("pointerdown", event => {
       if (!event.target.closest("button, summary") && ownerTab(pane.id)?.floating.some(item => item.paneId === pane.id))
         beginFloatingDrag(pane, event, "move");
@@ -407,6 +456,14 @@
 
   function updatePane(pane, definition, tab) {
     const runtime = runtimeFor(pane.id);
+    if (runtime.state !== pane.runtimeState) {
+      pane.runtimeState = runtime.state;
+      if (runtime.state === "running") {
+        pane.runningSince = performance.now();
+        pane.lastOutputAt = pane.runningSince;
+        pane.idleWarned = false;
+      }
+    }
     if (runtime.generation !== pane.generation) {
       clearTimeout(pane.resizeTimer);
       clearTimeout(pane.activityTimer);
@@ -477,9 +534,28 @@
     const settings = state.document.settings;
     const dark = state.resolvedTheme === "dark";
     pane.terminal.options.fontFamily = settings.fontFamily;
-    pane.terminal.options.fontSize = settings.fontSize;
+    pane.terminal.options.fontSize = Math.max(8, Math.round(settings.fontSize * (settings.terminalZoomPercent ?? 100) / 100));
     pane.terminal.options.scrollback = settings.scrollback;
     pane.terminal.options.screenReaderMode = !!settings.screenReaderMode;
+    pane.terminal.options.cursorStyle = settings.terminalCursorStyle || "block";
+    pane.terminal.options.cursorBlink = settings.terminalCursorBlink ?? true;
+    if ((settings.terminalUseWebgl ?? false) && !pane.webgl && typeof WebglAddon !== "undefined") {
+      try {
+        pane.webgl = new WebglAddon.WebglAddon();
+        pane.webgl.onContextLoss(() => {
+          pane.webgl?.dispose();
+          pane.webgl = null;
+          notice("WebGL terminal rendering was unavailable; this pane fell back to the standard renderer.");
+        });
+        pane.terminal.loadAddon(pane.webgl);
+      } catch (error) {
+        pane.webgl = null;
+        notice(`WebGL terminal rendering could not start: ${error.message}`);
+      }
+    } else if (!(settings.terminalUseWebgl ?? false) && pane.webgl) {
+      pane.webgl.dispose();
+      pane.webgl = null;
+    }
     pane.terminal.options.theme = dark ? {
       background: "#0b1020", foreground: "#e8edf7", cursor: "#afc5ff", cursorAccent: "#0b1020",
       selectionBackground: "#33486b", black: "#263149", red: "#f38ba8", green: "#a6da95", yellow: "#eed49f",
@@ -835,11 +911,22 @@
 
   function openPaneEditor(id = null, selectedProfile = null, profileOnly = false) {
     const definition = id ? paneDefinition(id) : null;
-    const profile = clone(selectedProfile || definition?.profile || state.document.profiles[0] || {
+    const tab = activeTab();
+    const defaults = effectivePaneDefaults(tab);
+    const configuredProfile = state.document.profiles.find(item => item.id === defaults.profileId);
+    const profile = clone(selectedProfile || definition?.profile || configuredProfile || state.document.profiles[0] || {
       id: crypto.randomUUID(), name: "PowerShell", executable: "pwsh.exe", workingDirectory: "", startupScript: "", resumeScript: "",
       environment: {}, loadUserProfile: true, keepShellOpen: true, enableIntegration: true, accentColor: "#7c8aff"
     });
-    const tab = activeTab();
+    if (!definition && !selectedProfile) {
+      profile.executable = defaults.shellExecutable;
+      profile.workingDirectory = defaults.workingDirectory;
+      profile.startupScript = defaults.startupScript;
+      profile.keepShellOpen = defaults.keepShellOpen;
+      profile.enableIntegration = defaults.enableIntegration;
+      profile.accentColor = defaults.paneAccentColor;
+      profile.environment = clone(defaults.environment);
+    }
     const inputs = {};
     let manualKeepShellOpen = profile.keepShellOpen;
     let updateRecurrence;
@@ -858,9 +945,8 @@
         inputs.name = field(grid, "name", "Profile name", "text", profile.name, { required: true, maxLength: 100 });
         inputs.executable = field(grid, "executable", "PowerShell executable", "text", profile.executable, { full: true, required: true });
         inputs.workingDirectory = field(grid, "workingDirectory", "Initial working directory", "text", profile.workingDirectory, { full: true, required: true });
-        inputs.startupScript = field(grid, "startupScript", "Startup command or multiline PowerShell script", "textarea", profile.startupScript, {
-          full: true, rows: 5, placeholder: !definition ? state.document.settings.defaultStartupScript || "" : ""
-        });
+        inputs.startupScript = field(grid, "startupScript", "Startup command or multiline PowerShell script", "textarea",
+          profile.startupScript, { full: true, rows: 5 });
         inputs.resumeScript = field(grid, "resumeScript", "Optional agent-specific resume command (explicit action only)", "textarea", profile.resumeScript, { full: true, rows: 2 });
         inputs.environment = field(grid, "environment", "Non-secret environment overrides (JSON string values)", "textarea", JSON.stringify(profile.environment, null, 2), { full: true, rows: 3 });
         inputs.accentColor = field(grid, "accentColor", "Pane accent color", "color", profile.accentColor);
@@ -870,7 +956,7 @@
         if (!profileOnly) {
           inputs.readOnly = checkbox(grid, "readOnly", "Read-only monitoring (blocks input and interrupt)", definition?.readOnly);
           if (!definition) {
-            inputs.floating = checkbox(grid, "floating", "Create as floating panel", true);
+            inputs.floating = checkbox(grid, "floating", "Create as floating panel", defaults.floating);
             body.append(element("p", "form-note", "New panes float by default and append after the last pane. Automatic floating grids include all panes in this tab and adapt to the window. A tiled override switches this tab to free positioning; re-enable the grid in Tab options."));
           }
           inputs.notBefore = field(grid, "notBefore", "Optional earliest launch time", "datetime-local",
@@ -879,7 +965,7 @@
             items: [["", "No dependency"], ...state.document.workspace.tabs.flatMap(item =>
               item.panes.filter(pane => pane.id !== id).map(pane => [pane.id, `${item.name} / ${pane.name}`]))]
           });
-          const recurrence = definition?.plan.recurrence;
+          const recurrence = definition?.plan.recurrence || (!definition ? defaults.recurrence : null);
           inputs.frequency = field(grid, "frequency", "Recurring task", "select", recurrence?.frequency || "", {
             items: [["", "None (start once)"], ["hourly", "Hourly (on the hour)"], ["daily", "Daily"], ["weekdays", "Weekdays (Mon-Fri)"], ["weekly", "Weekly"]]
           });
@@ -905,6 +991,8 @@
           const saved = state.document.profiles.find(item => item.id === inputs.savedProfile.value);
           if (!saved) return;
           for (const name of ["name", "executable", "workingDirectory", "startupScript", "resumeScript", "accentColor"]) inputs[name].value = saved[name];
+          if (!definition && !inputs.startupScript.value.trim())
+            inputs.startupScript.value = defaults.startupScript || "";
           for (const name of ["loadUserProfile", "keepShellOpen", "enableIntegration"]) inputs[name].checked = saved[name];
           manualKeepShellOpen = saved.keepShellOpen;
           updateRecurrence?.();
@@ -963,12 +1051,53 @@
 
   function openTabOptions(id = activeTab().id) {
     const tab = state.document.workspace.tabs.find(item => item.id === id);
+    const defaults = clone(tab.defaults || {});
+    const profiles = state.document.profiles;
     showDialog("Tab options", "Reordering, renaming and duplicating configurations never restart existing processes.", "Save tab", body => {
       const grid = element("div", "form-grid");
       body.append(grid);
       field(grid, "name", "Tab name", "text", tab.name, { required: true, maxLength: 100 });
       field(grid, "accentColor", "Tab accent", "color", tab.accentColor);
       checkbox(grid, "autoArrangeFloating", "Auto-arrange floating panes in an equal grid", tab.autoArrangeFloating !== false);
+      field(grid, "defaultLaunchProfileId", "Workspace default launch profile (blank inherits app default)", "select",
+        defaults.launchProfileId || "", { full: true, items: [["", "Inherit app default"], ...profiles.map(item => [item.id, item.name])] });
+      field(grid, "defaultShellExecutable", "Workspace default shell (blank inherits)", "text",
+        defaults.shellExecutable || "", { full: true });
+      field(grid, "defaultWorkingDirectory", "Workspace default working directory (blank inherits)", "text",
+        defaults.workingDirectory || "", { full: true });
+      field(grid, "defaultStartupScript", "Workspace default command (blank inherits)", "textarea",
+        defaults.startupScript ?? "", { full: true, rows: 3 });
+      field(grid, "defaultFloating", "Workspace default pane layout", "select",
+        defaults.floating === undefined ? "" : String(defaults.floating), {
+          items: [["", "Inherit app default"], ["true", "Floating"], ["false", "Tiled"]]
+        });
+      field(grid, "defaultKeepShellOpen", "Workspace keep shell open", "select",
+        defaults.keepShellOpen === undefined ? "" : String(defaults.keepShellOpen), {
+          items: [["", "Inherit app default"], ["true", "Yes"], ["false", "No"]]
+        });
+      field(grid, "defaultEnableIntegration", "Workspace shell integration", "select",
+        defaults.enableIntegration === undefined ? "" : String(defaults.enableIntegration), {
+          items: [["", "Inherit app default"], ["true", "Enabled"], ["false", "Disabled"]]
+        });
+      field(grid, "defaultPaneAccentColor", "Workspace default pane color (blank inherits)", "color",
+        defaults.paneAccentColor || "#7c8aff");
+      field(grid, "defaultEnvironment", "Workspace environment overrides (blank inherits JSON)", "textarea",
+        defaults.environment ? JSON.stringify(defaults.environment, null, 2) : "", { full: true, rows: 3 });
+      field(grid, "defaultRecurrenceMode", "Workspace default recurring behavior", "select",
+        defaults.recurrenceEnabled === false ? "none" : defaults.recurrence ? "custom" : "inherit", {
+          items: [["inherit", "Inherit app default"], ["none", "No recurrence"], ["custom", "Use workspace schedule"]]
+        });
+      field(grid, "defaultRecurrenceFrequency", "Workspace default recurrence", "select",
+        defaults.recurrence?.frequency || "daily", {
+          items: [["hourly", "Hourly"], ["daily", "Daily"], ["weekdays", "Weekdays"], ["weekly", "Weekly"]]
+        });
+      field(grid, "defaultRecurrenceTime", "Workspace default recurring local time", "time",
+        defaults.recurrence?.time || "09:00", { step: 1 });
+      field(grid, "defaultRecurrenceDay", "Workspace default weekly day", "select",
+        defaults.recurrence?.day || "monday", {
+          items: ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+            .map(day => [day, day[0].toUpperCase() + day.slice(1)])
+        });
       body.append(element("p", "form-note", "With floating panes present, the grid includes every pane so none are hidden underneath. Window resizing reflows equal rows and columns. Tiled creation, explicit splits or docking switches the grid off for this tab; enable it here again for automatic arrangement."));
       const row = element("div", "list-row");
       for (const [text, action] of [["Move left", "left"], ["Move right", "right"], ["Duplicate tab", "duplicate"], ["Close tab", "close"]]) {
@@ -986,12 +1115,47 @@
         row.append(item);
       }
       body.append(row);
-    }, data => command("renameTab", { tabId: id, name: data.get("name").trim(), accentColor: data.get("accentColor"),
-      autoArrangeFloating: data.has("autoArrangeFloating") }));
+    }, data => {
+      let environment = null;
+      const rawEnvironment = data.get("defaultEnvironment").trim();
+      if (rawEnvironment) {
+        try { environment = JSON.parse(rawEnvironment); }
+        catch { throw new Error("Workspace environment overrides must be valid JSON."); }
+        if (!environment || Array.isArray(environment) || typeof environment !== "object" ||
+            Object.values(environment).some(value => typeof value !== "string"))
+          throw new Error("Workspace environment overrides must be an object with string values.");
+      }
+      const optional = value => value === "" ? null : value === "true";
+      const defaults = {
+        launchProfileId: data.get("defaultLaunchProfileId") || null,
+        shellExecutable: data.get("defaultShellExecutable").trim() || null,
+        workingDirectory: data.get("defaultWorkingDirectory").trim() || null,
+        startupScript: data.get("defaultStartupScript") || null,
+        floating: optional(data.get("defaultFloating")),
+        keepShellOpen: optional(data.get("defaultKeepShellOpen")),
+        enableIntegration: optional(data.get("defaultEnableIntegration")),
+        paneAccentColor: data.get("defaultPaneAccentColor") === "#7c8aff" &&
+          !(tab.defaults?.paneAccentColor) ? null : data.get("defaultPaneAccentColor"),
+        environment,
+        recurrenceEnabled: data.get("defaultRecurrenceMode") === "inherit" ? null :
+          data.get("defaultRecurrenceMode") === "custom",
+        recurrence: data.get("defaultRecurrenceMode") === "custom" ? {
+          frequency: data.get("defaultRecurrenceFrequency"),
+          time: data.get("defaultRecurrenceFrequency") === "hourly" ? "00:00:00" :
+            data.get("defaultRecurrenceTime").length === 5 ? `${data.get("defaultRecurrenceTime")}:00` :
+              data.get("defaultRecurrenceTime"),
+          day: data.get("defaultRecurrenceDay")
+        } : null
+      };
+      return command("renameTab", { tabId: id, name: data.get("name").trim(), accentColor: data.get("accentColor"),
+        autoArrangeFloating: data.has("autoArrangeFloating"), defaults });
+    });
   }
 
   function openSettings() {
     const settings = clone(state.document.settings);
+    const defaultProfile = state.document.profiles.find(item => item.id === settings.defaultLaunchProfileId) ||
+      state.document.profiles[0];
     showDialog("Settings", "Appearance changes apply immediately without restarting shells. The default startup command is used only when a newly created pane has no command. Startup automation applies on the next full app launch. Application shortcuts take precedence over terminal keys; IME/AltGr input is left alone.",
       "Apply settings", body => {
         const grid = element("div", "form-grid");
@@ -1000,29 +1164,108 @@
         field(grid, "fontSize", "Terminal font size", "number", settings.fontSize, { required: true, min: 10, max: 32 });
         field(grid, "fontFamily", "Terminal font family", "text", settings.fontFamily, { required: true, full: true });
         field(grid, "scrollback", "Scrollback lines per pane", "number", settings.scrollback, { required: true, min: 100, max: 50000 });
+        field(grid, "terminalCursorStyle", "Terminal cursor style", "select",
+          settings.terminalCursorStyle || "block", { items: [["block", "Block"], ["underline", "Underline"], ["bar", "Bar"]] });
+        checkbox(grid, "terminalCursorBlink", "Blink terminal cursor", settings.terminalCursorBlink ?? true);
+        field(grid, "terminalZoomPercent", "Terminal zoom percentage", "number", settings.terminalZoomPercent ?? 100,
+          { required: true, min: 60, max: 200 });
+        checkbox(grid, "terminalUseWebgl", "Use WebGL terminal rendering when available", settings.terminalUseWebgl ?? false);
         checkbox(grid, "screenReaderMode", "Enable screen-reader terminal output", settings.screenReaderMode);
         checkbox(grid, "preventSleep", "Prevent automatic sleep / hibernation while app is open", settings.preventSleep);
         checkbox(grid, "autoStartAndArmOnStartup", "Automatically start all panes and arm schedules on app startup", settings.autoStartAndArmOnStartup ?? true);
+        checkbox(grid, "skipAutoStartOnBattery", "Skip automatic startup while this PC is on battery", settings.skipAutoStartOnBattery ?? false);
+        field(grid, "autoStartDelaySeconds", "Delay between automatic pane starts (seconds)", "number",
+          settings.autoStartDelaySeconds ?? 10, { required: true, min: 0, max: 3600 });
+        field(grid, "maxConcurrentRunningPanes", "Maximum concurrent running panes (0 is unlimited)", "number",
+          settings.maxConcurrentRunningPanes ?? 0, { required: true, min: 0, max: 200 });
+        checkbox(grid, "confirmManualStarts", "Review and confirm manual pane starts", settings.confirmManualStarts ?? true);
+        checkbox(grid, "confirmMultilinePaste", "Confirm multiline terminal paste", settings.confirmMultilinePaste ?? true);
+        checkbox(grid, "confirmCloseWithRunningPanes", "Confirm closing while panes or schedules are active",
+          settings.confirmCloseWithRunningPanes ?? true);
+        field(grid, "idlePaneWarningMinutes", "Warn after a running pane is idle for this many minutes (0 disables)",
+          "number", settings.idlePaneWarningMinutes ?? 0, { required: true, min: 0, max: 1440 });
+        field(grid, "backupIntervalSeconds", "Minimum seconds between workspace backups (0 backs up every save)",
+          "number", settings.backupIntervalSeconds ?? 0, { required: true, min: 0, max: 86400 });
+        field(grid, "backupRetentionCount", "Number of rolling workspace backups to retain", "number",
+          settings.backupRetentionCount ?? 1, { required: true, min: 1, max: 30 });
+        field(grid, "defaultLaunchProfileId", "Default launch profile", "select", settings.defaultLaunchProfileId ||
+          defaultProfile?.id || "", { full: true, items: state.document.profiles.map(item => [item.id, item.name]) });
+        field(grid, "defaultShellExecutable", "Default PowerShell executable", "text",
+          settings.defaultShellExecutable || defaultProfile?.executable || "pwsh.exe", { required: true, full: true });
+        field(grid, "defaultWorkingDirectory", "Default working directory", "text",
+          settings.defaultWorkingDirectory || defaultProfile?.workingDirectory || "", { required: true, full: true });
         field(grid, "defaultStartupScript", "Default startup command for new panes", "textarea",
           settings.defaultStartupScript || "", { full: true, rows: 5, maxLength: 100000 });
+        checkbox(grid, "defaultFloating", "Create new panes as floating panels", settings.defaultFloating ?? true);
+        checkbox(grid, "defaultKeepShellOpen", "Keep the shell open after a startup command",
+          settings.defaultKeepShellOpen ?? defaultProfile?.keepShellOpen ?? true);
+        checkbox(grid, "defaultEnableIntegration", "Enable shell integration for new panes",
+          settings.defaultEnableIntegration ?? defaultProfile?.enableIntegration ?? true);
+        field(grid, "defaultPaneAccentColor", "Default pane accent color", "color",
+          settings.defaultPaneAccentColor || defaultProfile?.accentColor || "#7c8aff");
+        field(grid, "defaultEnvironment", "Default non-secret environment overrides (JSON string values)", "textarea",
+          JSON.stringify(settings.defaultEnvironment || defaultProfile?.environment || {}, null, 2),
+          { full: true, rows: 3 });
+        const recurrence = settings.defaultRecurrence;
+        checkbox(grid, "defaultRecurrenceEnabled", "Give new panes a recurring schedule by default", !!recurrence);
+        field(grid, "defaultRecurrenceFrequency", "Default recurrence", "select", recurrence?.frequency || "daily", {
+          items: [["hourly", "Hourly"], ["daily", "Daily"], ["weekdays", "Weekdays"], ["weekly", "Weekly"]]
+        });
+        field(grid, "defaultRecurrenceTime", "Default recurring local time", "time", recurrence?.time || "09:00", { step: 1 });
+        field(grid, "defaultRecurrenceDay", "Default recurring weekly day", "select", recurrence?.day || "monday", {
+          items: ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+            .map(day => [day, day[0].toUpperCase() + day.slice(1)])
+        });
         field(grid, "shortcuts", "Keyboard shortcuts (JSON action: gesture)", "textarea", JSON.stringify(settings.shortcuts, null, 2), { full: true, rows: 13 });
         body.append(element("p", "form-note", "Ctrl+Shift+C: copy selection. Ctrl+V / Ctrl+Shift+V / Shift+Insert: confirmed native paste. Ctrl+C: terminal interrupt. Shortcuts can be removed from the JSON to let the shell receive those keys."));
         body.append(element("p", "form-note", "Enable terminal screen-reader output only when needed: xterm changes browser text-insertion/emoji handling in that mode. Verify your screen-reader and IME combination."));
         body.append(element("p", "form-note", "Keep-awake needs no administrator rights and does not change Windows power settings. The display may turn off. Manual sleep/hibernate, shutdown, lid and critical-battery policies can still stop work. Leave the app open for schedules; closing it disarms them. Main window size and maximized state are remembered automatically."));
-        body.append(element("p", "form-note", "Automatic startup is on by default: every saved tab's panes start without a review dialog. The first eligible pane starts immediately, then automatic pane starts are spaced 10 seconds apart across all tabs. Recurring panes run once during staggered startup and arm future runs; manual starts and future recurring runs are not delayed. Saved scripts, user profiles and OneDrive-synced changes execute with your permissions. Earliest times and explicit dependencies still apply. Changes affect the next app launch, not current sessions or renderer reloads. Disable this option to start and arm manually."));
+        body.append(element("p", "form-note", "Automatic startup is on by default: every saved tab's panes start without a review dialog. The first eligible pane starts immediately, then automatic pane starts use the configured delay across all tabs. Recurring panes run once during staggered startup and arm future runs; manual starts and future recurring runs are not delayed. Saved scripts, user profiles and OneDrive-synced changes execute with your permissions. Earliest times and explicit dependencies still apply. Changes affect the next app launch, not current sessions or renderer reloads. Disable this option to start and arm manually."));
+        body.append(element("p", "form-note", "Disabling manual-start or multiline-paste confirmation allows configured code or text to run with fewer review prompts. Keep confirmations enabled unless you trust the saved workspace and routinely review its scripts. A concurrency limit of 0 is unlimited; recurring tasks can still be missed or skipped when their panes are busy."));
         if (state.storage) body.append(element("p", "form-note",
           `Configuration file: ${state.storage.path}\n` +
           (state.storage.isOneDrive
             ? "OneDrive storage: changes from other PCs load on app startup. Wait for OneDrive to finish syncing and avoid editing from two PCs at once. Browser caches, running sessions and schedule approvals stay on this PC."
             : "Local storage: no OneDrive folder is selected for this data directory. The default launch uses OneDrive when configured; --data-directory overrides the location.")));
-      }, data => command("settings", {
-        ...settings,
-        theme: data.get("theme"), fontFamily: data.get("fontFamily").trim(), fontSize: Number(data.get("fontSize")),
-        scrollback: Number(data.get("scrollback")), screenReaderMode: data.has("screenReaderMode"),
-        preventSleep: data.has("preventSleep"), autoStartAndArmOnStartup: data.has("autoStartAndArmOnStartup"),
-        defaultStartupScript: data.get("defaultStartupScript"),
-        shortcuts: JSON.parse(data.get("shortcuts"))
-      }));
+      }, data => {
+        let defaultEnvironment, shortcuts;
+        try { defaultEnvironment = JSON.parse(data.get("defaultEnvironment")); }
+        catch { throw new Error("Default environment overrides must be valid JSON."); }
+        if (!defaultEnvironment || Array.isArray(defaultEnvironment) || typeof defaultEnvironment !== "object" ||
+            Object.values(defaultEnvironment).some(value => typeof value !== "string"))
+          throw new Error("Default environment overrides must be an object with string values.");
+        try { shortcuts = JSON.parse(data.get("shortcuts")); }
+        catch { throw new Error("Keyboard shortcuts must be valid JSON."); }
+        return command("settings", {
+          ...settings,
+          theme: data.get("theme"), fontFamily: data.get("fontFamily").trim(), fontSize: Number(data.get("fontSize")),
+          scrollback: Number(data.get("scrollback")), terminalCursorStyle: data.get("terminalCursorStyle"),
+          terminalCursorBlink: data.has("terminalCursorBlink"), terminalUseWebgl: data.has("terminalUseWebgl"),
+          terminalZoomPercent: Number(data.get("terminalZoomPercent")), screenReaderMode: data.has("screenReaderMode"),
+          preventSleep: data.has("preventSleep"), autoStartAndArmOnStartup: data.has("autoStartAndArmOnStartup"),
+          skipAutoStartOnBattery: data.has("skipAutoStartOnBattery"),
+          autoStartDelaySeconds: Number(data.get("autoStartDelaySeconds")),
+          maxConcurrentRunningPanes: Number(data.get("maxConcurrentRunningPanes")),
+          confirmManualStarts: data.has("confirmManualStarts"),
+          confirmMultilinePaste: data.has("confirmMultilinePaste"),
+          confirmCloseWithRunningPanes: data.has("confirmCloseWithRunningPanes"),
+          idlePaneWarningMinutes: Number(data.get("idlePaneWarningMinutes")),
+          backupIntervalSeconds: Number(data.get("backupIntervalSeconds")),
+          backupRetentionCount: Number(data.get("backupRetentionCount")),
+          defaultLaunchProfileId: data.get("defaultLaunchProfileId"), defaultShellExecutable: data.get("defaultShellExecutable").trim(),
+          defaultWorkingDirectory: data.get("defaultWorkingDirectory").trim(), defaultStartupScript: data.get("defaultStartupScript"),
+          defaultFloating: data.has("defaultFloating"), defaultKeepShellOpen: data.has("defaultKeepShellOpen"),
+          defaultEnableIntegration: data.has("defaultEnableIntegration"), defaultPaneAccentColor: data.get("defaultPaneAccentColor"),
+          defaultEnvironment,
+          defaultRecurrence: data.has("defaultRecurrenceEnabled") ? {
+            frequency: data.get("defaultRecurrenceFrequency"),
+            time: data.get("defaultRecurrenceFrequency") === "hourly" ? "00:00:00" :
+              data.get("defaultRecurrenceTime").length === 5 ? `${data.get("defaultRecurrenceTime")}:00` : data.get("defaultRecurrenceTime"),
+            day: data.get("defaultRecurrenceDay")
+          } : null,
+          shortcuts
+        });
+      });
   }
 
   function scheduleSummary(recurrence) {
@@ -1033,7 +1276,7 @@
 
   function openSchedules() {
     showDialog("Recurring agent tasks",
-      "Run only while this app is open. Automatic startup runs saved panes 10 seconds apart and arms their schedules on app launch; disable it in Settings for manual review/arming. Running or queued panes are never interrupted; missed runs are not replayed.",
+      "Run only while this app is open. Automatic startup uses the configured delay between saved panes and arms schedules on app launch; disable it in Settings for manual review/arming. Running or queued panes are never interrupted; missed runs are not replayed.",
       null, body => {
         const render = () => {
           body.replaceChildren();
@@ -1263,7 +1506,7 @@
       body.append(element("p", "form-note",
         "Each pane owns an independent ConPTY and PowerShell process tree. Tabs and layout changes do not restart sessions. " +
         "Separate shells are not filesystem or security isolation; use Git worktrees for independent edits.\n\n" +
-        "Saved workspaces auto-start all panes and arm recurring tasks by default when the app opens, without a review dialog. The first eligible pane starts immediately; subsequent automatic pane starts are spaced 10 seconds apart across all tabs. Disable automatic startup in Settings for manual-only launches. Import and backup recovery leave sessions unstarted in the current app session; the next normal launch follows that setting. " +
+        "Saved workspaces auto-start all panes and arm recurring tasks by default when the app opens, without a review dialog. The first eligible pane starts immediately; subsequent automatic pane starts use the configured delay across all tabs. Disable automatic startup in Settings for manual-only launches. Import and backup recovery leave sessions unstarted in the current app session; the next normal launch follows that setting. " +
         "Running means only that the shell is alive. Output or silence is never interpreted as completion.\n\n" +
         "Optional explicit PowerShell integration:\n" +
         "Send-PromptTerminalSignal -State working -Message 'Started task'\n" +

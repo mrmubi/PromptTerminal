@@ -528,14 +528,59 @@ test("settings persist a default startup command and expose it to new pane creat
   await withPage(async page => {
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     await page.getByLabel("Default startup command for new panes", { exact: true }).fill("copilot --resume");
+    await page.getByLabel("Default PowerShell executable", { exact: true }).fill("pwsh-preview.exe");
+    await page.getByLabel("Default working directory", { exact: true }).fill("C:\\Manager");
+    await page.getByLabel("Default pane accent color", { exact: true }).fill("#123456");
+    await page.getByLabel("Keep the shell open after a startup command", { exact: true }).uncheck();
+    await page.getByLabel("Delay between automatic pane starts (seconds)", { exact: true }).fill("3");
+    await page.getByLabel("Maximum concurrent running panes (0 is unlimited)", { exact: true }).fill("4");
+    await page.getByLabel("Terminal cursor style", { exact: true }).selectOption("bar");
+    await page.getByLabel("Terminal zoom percentage", { exact: true }).fill("125");
     await page.getByRole("button", { name: "Apply settings", exact: true }).click();
-    assert.equal(await page.evaluate(() => window.__host.snapshot.document.settings.defaultStartupScript),
-      "copilot --resume");
+    const settings = await page.evaluate(() => window.__host.snapshot.document.settings);
+    assert.equal(settings.defaultStartupScript, "copilot --resume");
+    assert.equal(settings.defaultShellExecutable, "pwsh-preview.exe");
+    assert.equal(settings.maxConcurrentRunningPanes, 4);
+    assert.equal(settings.terminalCursorStyle, "bar");
+    assert.equal(settings.terminalZoomPercent, 125);
 
     await page.getByRole("button", { name: "+ Pane", exact: true }).click();
     assert.equal(await page.getByLabel("Startup command or multiline PowerShell script", { exact: true })
-      .getAttribute("placeholder"), "copilot --resume");
+      .inputValue(), "copilot --resume");
+    assert.equal(await page.getByLabel("PowerShell executable", { exact: true }).inputValue(), "pwsh-preview.exe");
+    assert.equal(await page.getByLabel("Initial working directory", { exact: true }).inputValue(), "C:\\Manager");
+    assert.equal(await page.getByLabel("Pane accent color", { exact: true }).inputValue(), "#123456");
+    assert.equal(await page.getByLabel("Keep shell open after startup script", { exact: true }).isChecked(), false);
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    assert.equal(await page.getByLabel("Default startup command for new panes", { exact: true })
+      .inputValue(), "copilot --resume");
   });
+});
+
+test("workspace-specific launch defaults override global settings for new panes", async () => {
+  const fixture = documentFixture(1, 1);
+  fixture.settings.defaultShellExecutable = "global-pwsh.exe";
+  fixture.settings.defaultWorkingDirectory = "C:\\Global";
+  fixture.settings.defaultStartupScript = "global-command";
+  await withPage(async page => {
+    await page.getByRole("button", { name: "Tab options", exact: true }).click();
+    await page.getByLabel("Workspace default shell (blank inherits)", { exact: true }).fill("workspace-pwsh.exe");
+    await page.getByLabel("Workspace default working directory (blank inherits)", { exact: true }).fill("C:\\Workspace");
+    await page.getByLabel("Workspace default command (blank inherits)", { exact: true }).fill("workspace-command");
+    await page.getByLabel("Workspace default pane layout", { exact: true }).selectOption("false");
+    await page.getByLabel("Workspace keep shell open", { exact: true }).selectOption("false");
+    await page.getByRole("button", { name: "Save tab", exact: true }).click();
+
+    await page.getByRole("button", { name: "+ Pane", exact: true }).click();
+    assert.equal(await page.getByLabel("PowerShell executable", { exact: true }).inputValue(), "workspace-pwsh.exe");
+    assert.equal(await page.getByLabel("Initial working directory", { exact: true }).inputValue(), "C:\\Workspace");
+    assert.equal(await page.getByLabel("Startup command or multiline PowerShell script", { exact: true })
+      .inputValue(), "workspace-command");
+    assert.equal(await page.getByLabel("Create as floating panel", { exact: true }).isChecked(), false);
+    assert.equal(await page.getByLabel("Keep shell open after startup script", { exact: true }).isChecked(), false);
+  }, fixture);
 });
 
 test("new panes default to the existing floating format and allow a deliberate tiled override", async () => {
@@ -814,6 +859,22 @@ test("terminal clipboard escape sequences cannot invoke clipboard or privileged 
     assert.equal(await page.locator(".terminal-view img").count(), 0);
     assert.equal(await page.evaluate(() => window.__host.messages.some(message => ["copy", "openLink", "startPane", "broadcast"].includes(message.type))), false);
     assert.match(await transcript(page, id), /<img src=x onerror=alert\(1\)>/);
+  });
+});
+
+test("right-clicking selected terminal text copies only that selection", async () => {
+  await withPage(async (page, fixture) => {
+    const id = fixture.workspace.tabs[0].panes[0].id;
+    await page.evaluate(() => {
+      Terminal.prototype.getSelection = () => "selected terminal text";
+    });
+    await page.locator(`.pane[data-pane-id="${id}"] .terminal-view`).dispatchEvent("contextmenu",
+      { button: 2, bubbles: true, cancelable: true });
+    await page.waitForFunction(() => window.__host.messages.some(message => message.type === "copy"));
+    assert.deepEqual(await page.evaluate(() => window.__host.messages
+      .filter(message => message.type === "copy").at(-1).data), { text: "selected terminal text" });
+    assert.equal(await page.evaluate(() => window.__host.messages
+      .filter(message => ["input", "pasteText", "paste"].includes(message.type)).length), 0);
   });
 });
 

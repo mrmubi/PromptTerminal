@@ -9,6 +9,7 @@ public sealed class WorkspaceStore(string path)
     public const int MaximumDocumentBytes = 10 * 1024 * 1024;
     private readonly SemaphoreSlim _saveLock = new(1, 1);
     private string? _savedHash;
+    private DateTimeOffset? _lastBackup;
     public string Path { get; } = System.IO.Path.GetFullPath(path);
     public string BackupPath => Path + ".bak";
 
@@ -49,7 +50,15 @@ public sealed class WorkspaceStore(string path)
                 await stream.FlushAsync(cancellationToken);
             }
             await EnsureUnchangedAsync(cancellationToken);
-            if (File.Exists(Path)) File.Replace(temporary, Path, BackupPath);
+            var backupDue = document.Settings.BackupIntervalSeconds == 0 || _lastBackup is null ||
+                DateTimeOffset.UtcNow - _lastBackup >= TimeSpan.FromSeconds(document.Settings.BackupIntervalSeconds);
+            if (File.Exists(Path) && backupDue)
+            {
+                RotateBackups(document.Settings.BackupRetentionCount);
+                File.Replace(temporary, Path, BackupPath);
+                _lastBackup = DateTimeOffset.UtcNow;
+            }
+            else if (File.Exists(Path)) File.Move(temporary, Path, true);
             else File.Move(temporary, Path);
             _savedHash = Convert.ToHexString(SHA256.HashData(json));
         }
@@ -96,6 +105,27 @@ public sealed class WorkspaceStore(string path)
         await stream.ReadExactlyAsync(bytes, cancellationToken);
         return bytes;
     }
+
+    private void RotateBackups(int retention)
+    {
+        if (retention == 1)
+        {
+            for (var index = 2; index <= 30; index++)
+                if (File.Exists(BackupPathFor(index))) File.Delete(BackupPathFor(index));
+            return;
+        }
+        for (var index = retention; index >= 2; index--)
+        {
+            var destination = BackupPathFor(index);
+            if (File.Exists(destination)) File.Delete(destination);
+            var source = index == 2 ? BackupPath : BackupPathFor(index - 1);
+            if (File.Exists(source)) File.Move(source, destination);
+        }
+        for (var index = retention + 1; index <= 30; index++)
+            if (File.Exists(BackupPathFor(index))) File.Delete(BackupPathFor(index));
+    }
+
+    private string BackupPathFor(int index) => BackupPath + "." + index;
 
     private static T Deserialize<T>(byte[] bytes) where T : class
     {

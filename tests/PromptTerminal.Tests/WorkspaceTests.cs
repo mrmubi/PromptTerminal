@@ -29,6 +29,25 @@ public sealed class WorkspaceTests : IDisposable
     }
 
     [Fact]
+    public void FirstRunCreatesAReusableSixPaneManagerViewWithAgencyCopilotCommands()
+    {
+        var document = WorkspaceDefaults.CreateFirstRun();
+        var manager = Assert.Single(document.Workspace.Tabs, tab => tab.Name == "Manager View");
+        Assert.Equal(manager.Id, document.Workspace.ActiveTabId);
+        Assert.Equal(6, manager.Panes.Count);
+        Assert.Equal(manager.Panes.Select(pane => pane.Id), manager.Floating.Select(pane => pane.PaneId));
+        Assert.All(manager.Panes, pane => Assert.StartsWith("agency copilot -p \"", pane.Profile.StartupScript));
+        Assert.All(manager.Panes, pane => Assert.EndsWith("\"", pane.Profile.StartupScript));
+        Assert.All(manager.Panes, pane => Assert.Equal(ScheduleFrequency.Hourly, pane.Plan.Recurrence?.Frequency));
+        Assert.Equal(["Urgent Work", "Pending Responses", "Meetings & Decisions", "Projects & Deliverables",
+            "Incidents & Operational Risk", "Executive Daily Brief"], manager.Panes.Select(pane => pane.Name));
+        var template = Assert.Single(document.Templates, item => item.Name == "Manager View");
+        Assert.Equal(6, template.Tab.Panes.Count);
+        Assert.DoesNotContain(template.Tab.Panes[0].Id, manager.Panes.Select(pane => pane.Id));
+        WorkspaceValidator.Validate(document);
+    }
+
+    [Fact]
     public void DuplicateCreatesNewPaneAndLayoutIdsAndRemapsDependencies()
     {
         var document = WorkspaceDefaults.Create();
@@ -170,6 +189,14 @@ public sealed class WorkspaceTests : IDisposable
         json["settings"]!.AsObject().Remove("preventSleep");
         json["settings"]!.AsObject().Remove("autoStartAndArmOnStartup");
         json["settings"]!.AsObject().Remove("defaultStartupScript");
+        json["settings"]!.AsObject().Remove("defaultShellExecutable");
+        json["settings"]!.AsObject().Remove("defaultWorkingDirectory");
+        json["settings"]!.AsObject().Remove("confirmManualStarts");
+        json["settings"]!.AsObject().Remove("terminalCursorBlink");
+        json["settings"]!.AsObject().Remove("terminalZoomPercent");
+        json["settings"]!.AsObject().Remove("backupRetentionCount");
+        foreach (var tab in json["workspace"]!["tabs"]!.AsArray())
+            tab!.AsObject().Remove("defaults");
         foreach (var pane in json["workspace"]!["tabs"]![0]!["panes"]!.AsArray())
             pane!["plan"]!.AsObject().Remove("recurrence");
         var restored = json.Deserialize<ApplicationDocument>(WorkspaceJson.Options)!;
@@ -177,6 +204,14 @@ public sealed class WorkspaceTests : IDisposable
         Assert.False(restored.Settings.PreventSleep);
         Assert.True(restored.Settings.AutoStartAndArmOnStartup);
         Assert.Empty(restored.Settings.DefaultStartupScript);
+        Assert.Empty(restored.Settings.DefaultShellExecutable);
+        Assert.Empty(restored.Settings.DefaultWorkingDirectory);
+        Assert.True(restored.Settings.ConfirmManualStarts);
+        Assert.True(restored.Settings.ConfirmCloseWithRunningPanes);
+        Assert.True(restored.Settings.TerminalCursorBlink);
+        Assert.Equal(100, restored.Settings.TerminalZoomPercent);
+        Assert.Equal(1, restored.Settings.BackupRetentionCount);
+        Assert.NotNull(restored.Workspace.Tabs[0].Defaults);
         Assert.Equal(1450, restored.MainWindow.Width);
         Assert.Null(restored.Workspace.Tabs[0].Panes[0].Plan.Recurrence);
     }
@@ -191,6 +226,39 @@ public sealed class WorkspaceTests : IDisposable
         Assert.True(restored.Settings.AutoStartAndArmOnStartup);
         document.Settings.AutoStartAndArmOnStartup = false;
         Assert.False(WorkspaceJson.Clone(document).Settings.AutoStartAndArmOnStartup);
+    }
+
+    [Fact]
+    public void EffectivePaneDefaultsApplyFromAppAndWorkspaceOverrides()
+    {
+        var document = WorkspaceDefaults.Create();
+        var profile = document.Profiles[0];
+        profile.Executable = "custom-pwsh.exe";
+        profile.WorkingDirectory = @"C:\Current";
+        profile.KeepShellOpen = true;
+        profile.EnableIntegration = false;
+        document.Settings.DefaultKeepShellOpen = false;
+        document.Settings.DefaultEnableIntegration = true;
+        document.Settings.DefaultPaneAccentColor = "#123456";
+        document.Settings.DefaultEnvironment["TEAM"] = "Manager";
+        var tab = document.Workspace.Tabs[0];
+        tab.Defaults = new WorkspaceDefaultsOverride
+        {
+            ShellExecutable = "workspace-pwsh.exe",
+            WorkingDirectory = @"D:\Workspace",
+            Floating = false,
+            RecurrenceEnabled = false
+        };
+
+        var effective = WorkspaceCommands.EffectiveDefaults(document, tab);
+        Assert.Equal("workspace-pwsh.exe", effective.ShellExecutable);
+        Assert.Equal(@"D:\Workspace", effective.WorkingDirectory);
+        Assert.False(effective.Floating);
+        Assert.False(effective.KeepShellOpen);
+        Assert.True(effective.EnableIntegration);
+        Assert.Equal("#123456", effective.PaneAccentColor);
+        Assert.Equal("Manager", effective.Environment["TEAM"]);
+        Assert.Null(effective.Recurrence);
     }
 
     [Fact]

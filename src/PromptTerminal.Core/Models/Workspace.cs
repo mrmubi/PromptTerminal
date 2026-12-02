@@ -5,6 +5,7 @@ namespace PromptTerminal.Core.Models;
 
 public enum ThemePreference { System, Dark, Light }
 public enum SplitAxis { Horizontal, Vertical }
+public enum TerminalCursorStyle { Block, Underline, Bar }
 
 public sealed class AppSettings
 {
@@ -16,6 +17,28 @@ public sealed class AppSettings
     public bool PreventSleep { get; set; }
     public bool AutoStartAndArmOnStartup { get; set; } = true;
     public string DefaultStartupScript { get; set; } = "";
+    public Guid? DefaultLaunchProfileId { get; set; }
+    public string DefaultShellExecutable { get; set; } = "";
+    public string DefaultWorkingDirectory { get; set; } = "";
+    public bool DefaultFloating { get; set; } = true;
+    public bool? DefaultKeepShellOpen { get; set; }
+    public bool? DefaultEnableIntegration { get; set; }
+    public string DefaultPaneAccentColor { get; set; } = "#7C8AFF";
+    public Dictionary<string, string> DefaultEnvironment { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public RecurringSchedule? DefaultRecurrence { get; set; }
+    public bool ConfirmManualStarts { get; set; } = true;
+    public bool ConfirmMultilinePaste { get; set; } = true;
+    public bool ConfirmCloseWithRunningPanes { get; set; } = true;
+    public int AutoStartDelaySeconds { get; set; } = 10;
+    public bool SkipAutoStartOnBattery { get; set; }
+    public int MaxConcurrentRunningPanes { get; set; }
+    public TerminalCursorStyle TerminalCursorStyle { get; set; }
+    public bool TerminalCursorBlink { get; set; } = true;
+    public bool TerminalUseWebgl { get; set; }
+    public int TerminalZoomPercent { get; set; } = 100;
+    public int IdlePaneWarningMinutes { get; set; }
+    public int BackupIntervalSeconds { get; set; }
+    public int BackupRetentionCount { get; set; } = 1;
     public Dictionary<string, string> Shortcuts { get; set; } = new()
     {
         ["newTab"] = "Ctrl+Shift+T",
@@ -31,6 +54,21 @@ public sealed class AppSettings
         ["palette"] = "Ctrl+Shift+P",
         ["search"] = "Ctrl+Shift+S"
     };
+}
+
+public sealed class WorkspaceDefaultsOverride
+{
+    public Guid? LaunchProfileId { get; set; }
+    public string? ShellExecutable { get; set; }
+    public string? WorkingDirectory { get; set; }
+    public string? StartupScript { get; set; }
+    public bool? Floating { get; set; }
+    public bool? KeepShellOpen { get; set; }
+    public bool? EnableIntegration { get; set; }
+    public string? PaneAccentColor { get; set; }
+    public Dictionary<string, string>? Environment { get; set; }
+    public bool? RecurrenceEnabled { get; set; }
+    public RecurringSchedule? Recurrence { get; set; }
 }
 
 public sealed class LaunchProfile
@@ -110,6 +148,7 @@ public sealed class WorkspaceTab
     public List<FloatingPane> Floating { get; set; } = [];
     public bool AutoArrangeFloating { get; set; } = true;
     public Guid? ActivePaneId { get; set; }
+    public WorkspaceDefaultsOverride Defaults { get; set; } = new();
 }
 
 public sealed class WorkspaceDocument

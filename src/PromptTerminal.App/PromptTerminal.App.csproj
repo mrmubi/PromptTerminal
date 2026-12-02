@@ -24,7 +24,7 @@
     <Content Include="Web\**\*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="..\..\README.md" Link="README.md" CopyToPublishDirectory="PreserveNewest" />
     <None Include="..\..\SPECIFICATION.md" Link="SPECIFICATION.md" CopyToPublishDirectory="PreserveNewest" />
-    <RequiredRendererAsset Include="Web\index.html;Web\app-icon.svg;Web\workspace.js;Web\workspace.css;Web\vendor\xterm.js;Web\vendor\xterm.css;Web\vendor\addon-fit.js;Web\vendor\addon-search.js;Web\vendor\addon-serialize.js;Web\vendor\addon-web-links.js;Web\vendor\xterm.LICENSE;Web\vendor\addon-fit.LICENSE;Web\vendor\addon-search.LICENSE;Web\vendor\addon-serialize.LICENSE;Web\vendor\addon-web-links.LICENSE" />
+    <RequiredRendererAsset Include="Web\index.html;Web\app-icon.svg;Web\workspace.js;Web\workspace.css;Web\vendor\xterm.js;Web\vendor\xterm.css;Web\vendor\addon-fit.js;Web\vendor\addon-search.js;Web\vendor\addon-serialize.js;Web\vendor\addon-web-links.js;Web\vendor\addon-webgl.js;Web\vendor\xterm.LICENSE;Web\vendor\addon-fit.LICENSE;Web\vendor\addon-search.LICENSE;Web\vendor\addon-serialize.LICENSE;Web\vendor\addon-web-links.LICENSE;Web\vendor\addon-webgl.LICENSE" />
   </ItemGroup>
 
   <Target Name="ValidateRendererAssets" BeforeTargets="PrepareForBuild">

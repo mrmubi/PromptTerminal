@@ -33,4 +33,60 @@ public static class WorkspaceDefaults
         document.Templates.Add(new TabTemplate { Name = "Agent team", Tab = team });
         return document;
     }
+
+    public static ApplicationDocument CreateFirstRun()
+    {
+        var document = Create();
+        var profile = document.Profiles[0];
+        var manager = WorkspaceLayout.AddTab(document.Workspace, "Manager View");
+        var panes = new[]
+        {
+            (
+                "Urgent Work",
+                "Review my email and Teams chats. Identify urgent requests, blockers, decisions needed today, and deadlines for the next 2-3 hours. Prioritize the items, cite the source, and recommend a concrete next action."
+            ),
+            (
+                "Pending Responses",
+                "List my email and Teams messages where I am mentioned or directly asked a question and I have not responded. Rank them by urgency and age, summarize the expected response, and suggest a concise reply."
+            ),
+            (
+                "Meetings & Decisions",
+                "Review my upcoming meetings and related recent email and Teams conversations. Identify preparation gaps, decisions expected, commitments I owe, and follow-up items. Put today's actions first."
+            ),
+            (
+                "Projects & Deliverables",
+                "Summarize my active projects, deliverables, and dependencies from the Microsoft work tools available to you. Highlight missed or upcoming milestones, unclear owners, blocked work, and actions needed from me."
+            ),
+            (
+                "Incidents & Operational Risk",
+                "Summarize active incidents and operational risks assigned to me or my direct reports. Exclude mitigated or closed items. Highlight missing updates, long-running items, customer impact, and pending responses."
+            ),
+            (
+                "Executive Daily Brief",
+                "Create a concise manager daily brief from my email, Teams, meetings, projects, and incidents. Include the top priorities, important responses owed, key risks, decisions needed, wins, and recommended next actions."
+            )
+        };
+        foreach (var (name, prompt) in panes)
+        {
+            var agent = WorkspaceJson.Clone(profile);
+            agent.Id = Guid.NewGuid();
+            agent.Name = name;
+            agent.StartupScript = $"agency copilot -p \"{prompt}\"";
+            WorkspaceLayout.AddPane(manager, new PaneDefinition
+            {
+                Name = name,
+                Profile = agent,
+                Plan = new LaunchPlan
+                {
+                    Recurrence = new RecurringSchedule
+                    {
+                        Frequency = ScheduleFrequency.Hourly
+                    }
+                }
+            }, floating: true);
+        }
+        document.Workspace.ActiveTabId = manager.Id;
+        document.Templates.Add(new TabTemplate { Name = "Manager View", Tab = WorkspaceLayout.Duplicate(manager) });
+        return document;
+    }
 }

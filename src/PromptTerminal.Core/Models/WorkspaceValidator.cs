@@ -20,6 +20,13 @@ public static partial class WorkspaceValidator
         Validate(document.Workspace);
         Unique(document.Profiles!.Select(p => p.Id), "profile");
         foreach (var profile in document.Profiles) Validate(profile);
+        Require(document.Settings.DefaultLaunchProfileId is null ||
+                document.Profiles.Any(profile => profile.Id == document.Settings.DefaultLaunchProfileId),
+            "The default launch profile does not exist.");
+        foreach (var tab in document.Workspace.Tabs)
+            Require(tab.Defaults.LaunchProfileId is null ||
+                    document.Profiles.Any(profile => profile.Id == tab.Defaults.LaunchProfileId),
+                "A workspace default launch profile does not exist.");
         Unique(document.Snippets!.Select(p => p.Id), "snippet");
         foreach (var snippet in document.Snippets)
         {
@@ -43,6 +50,20 @@ public static partial class WorkspaceValidator
         Require(settings.Scrollback is >= 100 and <= 50_000, "Scrollback must be between 100 and 50,000 lines.");
         Require(settings.DefaultStartupScript is not null && settings.DefaultStartupScript.Length <= 100_000,
             "The default startup command is too large.");
+        Require(settings.DefaultShellExecutable is not null && settings.DefaultShellExecutable.Length <= 4096,
+            "The default shell executable is too long.");
+        Require(settings.DefaultWorkingDirectory is not null && settings.DefaultWorkingDirectory.Length <= 4096,
+            "The default working directory is too long.");
+        Require(ColorPattern().IsMatch(settings.DefaultPaneAccentColor), "The default pane color must use #RRGGBB.");
+        ValidateEnvironment(settings.DefaultEnvironment);
+        if (settings.DefaultRecurrence is { } recurrence) Validate(recurrence);
+        Require(settings.AutoStartDelaySeconds is >= 0 and <= 3600, "Automatic-start delay must be between 0 and 3,600 seconds.");
+        Require(settings.MaxConcurrentRunningPanes is >= 0 and <= 200, "The running-pane limit must be between 0 and 200.");
+        Require(Enum.IsDefined(settings.TerminalCursorStyle), "Invalid terminal cursor style.");
+        Require(settings.TerminalZoomPercent is >= 60 and <= 200, "Terminal zoom must be between 60% and 200%.");
+        Require(settings.IdlePaneWarningMinutes is >= 0 and <= 1440, "Idle-pane warning must be between 0 and 1,440 minutes.");
+        Require(settings.BackupIntervalSeconds is >= 0 and <= 86_400, "Backup interval must be between 0 and 86,400 seconds.");
+        Require(settings.BackupRetentionCount is >= 1 and <= 30, "Backup retention must be between 1 and 30.");
         Require(settings.Shortcuts is not null, "Shortcuts are required.");
         var allowed = new AppSettings().Shortcuts.Keys.ToHashSet(StringComparer.Ordinal);
         var combinations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -71,9 +92,14 @@ public static partial class WorkspaceValidator
         Require(profile.StartupScript is not null && profile.StartupScript.Length <= 100_000 &&
                 profile.ResumeScript is not null && profile.ResumeScript.Length <= 100_000, "Startup or resume script is too large.");
         Require(ColorPattern().IsMatch(profile.AccentColor), "Accent colors must use #RRGGBB.");
-        Require(profile.Environment is not null, "Environment overrides are required.");
+        ValidateEnvironment(profile.Environment);
+    }
+
+    private static void ValidateEnvironment(Dictionary<string, string>? environment)
+    {
+        Require(environment is not null, "Environment overrides are required.");
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var pair in profile.Environment!)
+        foreach (var pair in environment!)
         {
             Require(!string.IsNullOrWhiteSpace(pair.Key) && pair.Key.IndexOfAny(['=', '\0']) < 0 &&
                     pair.Value is not null && !pair.Value.Contains('\0'), "Invalid environment variable.");
@@ -102,6 +128,8 @@ public static partial class WorkspaceValidator
         {
             Require(!string.IsNullOrWhiteSpace(tab.Name) && tab.Name.Length <= 100, "Invalid tab name.");
             Require(ColorPattern().IsMatch(tab.AccentColor), "Invalid tab color.");
+            Require(tab.Defaults is not null, "Workspace defaults are required.");
+            Validate(tab.Defaults!);
             Require(tab.Panes is not null && tab.Panes.Count <= 200 && tab.Floating is not null, "Invalid pane collection.");
             var tabIds = new HashSet<Guid>();
             foreach (var pane in tab.Panes!)
@@ -124,6 +152,7 @@ public static partial class WorkspaceValidator
                         floating.Width is >= 280 and <= 100_000 && floating.Height is >= 180 and <= 100_000 &&
                         floating.Z >= 0, "Invalid floating panel bounds.");
             }
+
             Require(placements.SetEquals(tabIds), "Every pane must have exactly one layout placement.");
         }
         var panes = workspace.Tabs.SelectMany(t => t.Panes).ToDictionary(p => p.Id);
@@ -138,6 +167,20 @@ public static partial class WorkspaceValidator
                 current = panes[dependency];
             }
         }
+    }
+
+    public static void Validate(WorkspaceDefaultsOverride defaults)
+    {
+        Require(defaults.ShellExecutable is null || defaults.ShellExecutable.Length <= 4096,
+            "The workspace shell executable is too long.");
+        Require(defaults.WorkingDirectory is null || defaults.WorkingDirectory.Length <= 4096,
+            "The workspace working directory is too long.");
+        Require(defaults.StartupScript is null || defaults.StartupScript.Length <= 100_000,
+            "The workspace startup command is too large.");
+        Require(defaults.PaneAccentColor is null || ColorPattern().IsMatch(defaults.PaneAccentColor),
+            "The workspace pane color must use #RRGGBB.");
+        if (defaults.Environment is not null) ValidateEnvironment(defaults.Environment);
+        if (defaults.Recurrence is { } recurrence) Validate(recurrence);
     }
 
     private static void ValidateNode(LayoutNode node, HashSet<Guid> panes, HashSet<Guid> placements,

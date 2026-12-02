@@ -29,7 +29,8 @@ public sealed record TabReference(Guid TabId);
 public sealed record PaneReference(Guid PaneId);
 public sealed record ItemReference(Guid Id);
 public sealed record NewTabOptions(string Name);
-public sealed record TabProperties(Guid TabId, string Name, string AccentColor, bool? AutoArrangeFloating = null);
+public sealed record TabProperties(Guid TabId, string Name, string AccentColor, bool? AutoArrangeFloating = null,
+    WorkspaceDefaultsOverride? Defaults = null);
 public sealed record TabOrder(Guid TabId, int Index);
 public sealed record PaneCreation(Guid TabId, Guid? TargetPaneId, SplitAxis? Axis, bool? Floating, PaneDefinition Pane);
 public sealed record PaneSplit(Guid PaneId, SplitAxis Axis);
@@ -53,7 +54,8 @@ public static class WorkspaceCommands
             {
                 var options = request.Read<NewTabOptions>();
                 var tab = WorkspaceLayout.AddTab(workspace, options.Name);
-                WorkspaceLayout.AddPane(tab, DefaultPane(document), floating: true);
+                WorkspaceLayout.AddPane(tab, CreatePaneDefaults(document, tab),
+                    floating: EffectiveDefaults(document, tab).Floating);
                 break;
             }
             case "renameTab":
@@ -63,6 +65,7 @@ public static class WorkspaceCommands
                 tab.Name = options.Name;
                 tab.AccentColor = options.AccentColor;
                 if (options.AutoArrangeFloating is { } automatic) tab.AutoArrangeFloating = automatic;
+                if (options.Defaults is not null) tab.Defaults = options.Defaults;
                 break;
             }
             case "reorderTab":
@@ -104,7 +107,8 @@ public static class WorkspaceCommands
                 pane.Id = Guid.NewGuid();
                 pane.Profile.Id = Guid.NewGuid();
                 var tab = FindTab(workspace, options.TabId);
-                var floating = options.Floating ?? true;
+                ApplyPaneDefaults(document, tab, pane);
+                var floating = options.Floating ?? EffectiveDefaults(document, tab).Floating;
                 if (!floating) tab.AutoArrangeFloating = false;
                 WorkspaceLayout.AddPane(tab, pane, options.TargetPaneId, options.Axis, floating);
                 break;
@@ -223,9 +227,15 @@ public static class WorkspaceCommands
                 break;
             }
             case "deleteProfile":
-                if (document.Profiles.RemoveAll(p => p.Id == request.Read<ItemReference>().Id) == 0)
+            {
+                var id = request.Read<ItemReference>().Id;
+                if (document.Profiles.RemoveAll(p => p.Id == id) == 0)
                     throw new InvalidDataException("The profile no longer exists.");
+                if (document.Settings.DefaultLaunchProfileId == id) document.Settings.DefaultLaunchProfileId = null;
+                foreach (var tab in workspace.Tabs)
+                    if (tab.Defaults.LaunchProfileId == id) tab.Defaults.LaunchProfileId = null;
                 break;
+            }
             case "saveSnippet":
             {
                 var snippet = request.Read<PromptSnippet>();
@@ -277,21 +287,66 @@ public static class WorkspaceCommands
         throw new InvalidDataException("The pane no longer exists.");
     }
 
-    private static PaneDefinition DefaultPane(ApplicationDocument document)
-    {
-        var pane = new PaneDefinition
-        {
-            Profile = document.Profiles.Count > 0
-            ? WorkspaceJson.Clone(document.Profiles[0])
-            : WorkspaceDefaults.Create().Profiles[0]
-        };
-        ApplyDefaultStartupScript(document.Settings, pane.Profile);
-        return pane;
-    }
-
     private static void ApplyDefaultStartupScript(AppSettings settings, LaunchProfile profile)
     {
         if (string.IsNullOrWhiteSpace(profile.StartupScript))
             profile.StartupScript = settings.DefaultStartupScript;
+    }
+
+    public static PaneDefinition CreatePaneDefaults(ApplicationDocument document, WorkspaceTab tab)
+    {
+        var pane = new PaneDefinition { Profile = DefaultProfile(document, tab) };
+        var defaults = EffectiveDefaults(document, tab);
+        pane.Profile.Executable = defaults.ShellExecutable;
+        pane.Profile.WorkingDirectory = defaults.WorkingDirectory;
+        pane.Profile.StartupScript = defaults.StartupScript;
+        pane.Profile.KeepShellOpen = defaults.KeepShellOpen;
+        pane.Profile.EnableIntegration = defaults.EnableIntegration;
+        pane.Profile.AccentColor = defaults.PaneAccentColor;
+        pane.Profile.Environment = WorkspaceJson.Clone(defaults.Environment);
+        ApplyPaneDefaults(document, tab, pane);
+        return pane;
+    }
+
+    public static (Guid? ProfileId, string ShellExecutable, string WorkingDirectory, string StartupScript,
+        bool Floating, bool KeepShellOpen, bool EnableIntegration, string PaneAccentColor,
+        Dictionary<string, string> Environment, RecurringSchedule? Recurrence) EffectiveDefaults(
+        ApplicationDocument document, WorkspaceTab? tab)
+    {
+        var settings = document.Settings;
+        var defaults = tab?.Defaults ?? new();
+        var profile = DefaultProfile(document, tab);
+        return (
+            defaults.LaunchProfileId ?? settings.DefaultLaunchProfileId ?? profile.Id,
+            defaults.ShellExecutable ?? (string.IsNullOrWhiteSpace(settings.DefaultShellExecutable)
+                ? profile.Executable : settings.DefaultShellExecutable),
+            defaults.WorkingDirectory ?? (string.IsNullOrWhiteSpace(settings.DefaultWorkingDirectory)
+                ? profile.WorkingDirectory : settings.DefaultWorkingDirectory),
+            defaults.StartupScript ?? settings.DefaultStartupScript,
+            defaults.Floating ?? settings.DefaultFloating,
+            defaults.KeepShellOpen ?? settings.DefaultKeepShellOpen ?? profile.KeepShellOpen,
+            defaults.EnableIntegration ?? settings.DefaultEnableIntegration ?? profile.EnableIntegration,
+            defaults.PaneAccentColor ?? settings.DefaultPaneAccentColor,
+            defaults.Environment ?? settings.DefaultEnvironment,
+            defaults.RecurrenceEnabled == false ? null : defaults.Recurrence ?? settings.DefaultRecurrence
+        );
+    }
+
+    private static LaunchProfile DefaultProfile(ApplicationDocument document, WorkspaceTab? tab)
+    {
+        var id = tab?.Defaults.LaunchProfileId ?? document.Settings.DefaultLaunchProfileId;
+        var profile = id is { } value ? document.Profiles.SingleOrDefault(item => item.Id == value) : null;
+        profile ??= document.Profiles.FirstOrDefault() ?? WorkspaceDefaults.Create().Profiles[0];
+        return WorkspaceJson.Clone(profile);
+    }
+
+    private static void ApplyPaneDefaults(ApplicationDocument document, WorkspaceTab? tab, PaneDefinition pane)
+    {
+        var defaults = EffectiveDefaults(document, tab);
+        if (string.IsNullOrWhiteSpace(pane.Profile.Executable)) pane.Profile.Executable = defaults.ShellExecutable;
+        if (string.IsNullOrWhiteSpace(pane.Profile.WorkingDirectory)) pane.Profile.WorkingDirectory = defaults.WorkingDirectory;
+        if (string.IsNullOrWhiteSpace(pane.Profile.StartupScript)) pane.Profile.StartupScript = defaults.StartupScript;
+        if (pane.Profile.Environment.Count == 0) pane.Profile.Environment = WorkspaceJson.Clone(defaults.Environment);
+        pane.Plan.Recurrence ??= defaults.Recurrence is null ? null : WorkspaceJson.Clone(defaults.Recurrence);
     }
 }

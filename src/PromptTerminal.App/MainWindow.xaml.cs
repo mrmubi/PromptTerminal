@@ -76,7 +76,7 @@ public partial class MainWindow : Window
         {
             var saved = await _store.LoadAsync();
             _savedWorkspaceLoaded = saved is not null;
-            _document = saved ?? WorkspaceDefaults.Create();
+            _document = saved ?? WorkspaceDefaults.CreateFirstRun();
             _saveStatus = saved is null ? "New workspace" : _document.Settings.AutoStartAndArmOnStartup
                 ? "Restored - automatic startup pending" : "Restored - sessions not started";
         }
@@ -238,7 +238,8 @@ public partial class MainWindow : Window
                     "Sessions use your Windows permissions; they are not sandboxes.\n" +
                     "Only this new pane will start. Any configured recurrence remains unarmed.\n");
                 AppendLaunchPreview(preview, pane, launch.Profile, null);
-                if (!Confirm("Add and start pane", preview.ToString(), "Add and start reviewed pane")) return false;
+                if (_document.Settings.ConfirmManualStarts &&
+                    !Confirm("Add and start pane", preview.ToString(), "Add and start reviewed pane")) return false;
                 if (_shuttingDown) throw new InvalidOperationException("The application is shutting down.");
                 UpdateFloatingLayout(updated);
                 updated.MainWindow = _document.MainWindow;
@@ -305,7 +306,8 @@ public partial class MainWindow : Window
                     : WorkspaceCommands.FindTab(_document.Workspace, request.Read<TabReference>().TabId).Panes.Select(p => p.Id).ToArray();
                 var busy = ids.Select(id => _runtimes.GetValueOrDefault(id)).OfType<PaneRuntime>().Where(IsBusy).ToArray();
                 var scheduled = ids.Count(id => _schedules.ContainsKey(id));
-                if ((busy.Length > 0 || scheduled > 0) && !Confirm("Close sessions",
+                if (_document.Settings.ConfirmCloseWithRunningPanes &&
+                    (busy.Length > 0 || scheduled > 0) && !Confirm("Close sessions",
                         $"Closing this {(request.Type == "closePane" ? "pane" : "tab")} stops {busy.Length} live or queued session(s).\n\n" +
                         $"It also disarms {scheduled} recurring schedule(s). Use Interrupt first if appropriate. Only their owned process trees will be stopped.", "Close and stop")) return false;
                 await Task.WhenAll(busy.Select(StopRuntimeAsync));
@@ -348,7 +350,8 @@ public partial class MainWindow : Window
                     throw new InvalidOperationException("This pane is read-only. Nothing was pasted.");
                 var text = request.Type == "paste" ? Clipboard.GetText() : request.Read<TextPayload>().Text;
                 if (text.Length > 1_048_576) throw new InvalidDataException("Paste exceeds 1 MiB.");
-                if (text.IndexOfAny(['\r', '\n']) >= 0 && !Confirm("Confirm multiline paste",
+                if (_document.Settings.ConfirmMultilinePaste && text.IndexOfAny(['\r', '\n']) >= 0 &&
+                    !Confirm("Confirm multiline paste",
                         "Multiline text can execute commands, depending on the shell's bracketed-paste support.\n\n" + text, "Paste text")) return false;
                 await PostAsync(new { type = "paste", paneId = runtime.PaneId, generation = runtime.Generation, text });
                 return true;
@@ -422,6 +425,11 @@ public partial class MainWindow : Window
         if (_startupAutomationHandled) return;
         _startupAutomationHandled = true;
         if (!_savedWorkspaceLoaded || !_persistenceEnabled || !_document.Settings.AutoStartAndArmOnStartup) return;
+        if (_document.Settings.SkipAutoStartOnBattery && IsOnBatteryPower)
+        {
+            await ReportErrorAsync("Automatic startup was skipped because this PC is running on battery power.");
+            return;
+        }
         await _commands.WaitAsync();
         try
         {
@@ -464,7 +472,8 @@ public partial class MainWindow : Window
         }
         var preview = new StringBuilder("Review executable code before starting. Sessions use your Windows permissions; they are not sandboxes.\n");
         foreach (var (pane, profile, error) in launches) AppendLaunchPreview(preview, pane, profile, error);
-        if (!Confirm($"Start {panes.Length} session(s)", preview.ToString(), "Start reviewed sessions")) return false;
+        if (_document.Settings.ConfirmManualStarts &&
+            !Confirm($"Start {panes.Length} session(s)", preview.ToString(), "Start reviewed sessions")) return false;
         await QueuePreparedStartsAsync(launches);
         if (launches.All(launch => launch.Error is not null))
             throw new InvalidOperationException("No sessions started. Launch errors are shown on the affected panes.");
@@ -633,8 +642,11 @@ public partial class MainWindow : Window
                     if (prerequisite is null || prerequisite.Generation != runtime.DependencyGeneration || prerequisite.Signal != "completed") continue;
                 }
                 if (runtime.Plan.NotBefore > DateTimeOffset.UtcNow) continue;
+                if (_document.Settings.MaxConcurrentRunningPanes is > 0 &&
+                    _runtimes.Values.Count(item => item.State is "starting" or "running") >=
+                    _document.Settings.MaxConcurrentRunningPanes) break;
                 if (runtime.AutomaticStartup && _lastAutomaticStart is { } lastStart &&
-                    Stopwatch.GetElapsedTime(lastStart) < TimeSpan.FromSeconds(10)) continue;
+                    Stopwatch.GetElapsedTime(lastStart) < TimeSpan.FromSeconds(_document.Settings.AutoStartDelaySeconds)) continue;
                 runtime.LaunchTask = LaunchAsync(runtime);
                 await runtime.LaunchTask;
                 if (runtime.AutomaticStartup) _lastAutomaticStart = Stopwatch.GetTimestamp();
@@ -1015,6 +1027,30 @@ public partial class MainWindow : Window
     private int BusyCount => _runtimes.Values.Count(IsBusy);
     private bool Confirm(string title, string text, string accept) => ReviewDialog.Confirm(this, title, text, _dark, accept);
 
+    private static bool IsOnBatteryPower
+    {
+        get
+        {
+            var status = new SystemPowerStatus();
+            return GetSystemPowerStatus(ref status) && status.ACLineStatus == 0 &&
+                status.BatteryFlag is not 128 and not 255;
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SystemPowerStatus
+    {
+        public byte ACLineStatus;
+        public byte BatteryFlag;
+        public byte BatteryLifePercent;
+        public byte SystemStatusFlag;
+        public int BatteryLifeTime;
+        public int BatteryFullLifeTime;
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern bool GetSystemPowerStatus(ref SystemPowerStatus status);
+
     private Task PublishStateAsync() => PostAsync(new
     {
         type = "state", document = _document, resolvedTheme = _dark ? "dark" : "light",
@@ -1193,7 +1229,8 @@ public partial class MainWindow : Window
                 "The saved workspace was changed outside this app. Close without saving this PC's unsaved edits?\n\n" +
                 "The latest saved file will be left unchanged and loaded on the next startup. " +
                 "Use Save now instead to retain that file and explicitly replace it.", "Close without saving")) return;
-        if ((BusyCount > 0 || _schedules.Count > 0) && !Confirm("Close Prompt Terminal",
+        if (_document.Settings.ConfirmCloseWithRunningPanes && (BusyCount > 0 || _schedules.Count > 0) &&
+            !Confirm("Close Prompt Terminal",
                 $"Closing stops {BusyCount} live or queued session(s) and their owned process trees.\n\n" +
                 $"It also disarms {_schedules.Count} recurring schedule(s). Use Interrupt first if an agent needs a chance to finish. Cancel leaves all sessions running.", "Close and stop")) return;
         CaptureWindowSize();

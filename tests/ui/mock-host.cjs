@@ -101,7 +101,8 @@ async function installMockHost(page, document) {
           if (message.type === "renameTab") {
             const tab = document.workspace.tabs.find(tab => tab.id === message.data.tabId);
             Object.assign(tab, { name: message.data.name, accentColor: message.data.accentColor,
-              autoArrangeFloating: message.data.autoArrangeFloating ?? tab.autoArrangeFloating });
+              autoArrangeFloating: message.data.autoArrangeFloating ?? tab.autoArrangeFloating,
+              defaults: message.data.defaults ?? tab.defaults });
             fixture.publish();
           }
           if (message.type === "focusPane") {
